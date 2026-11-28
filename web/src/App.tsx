@@ -219,8 +219,6 @@ function AuthScreen() {
           <h2>{mode === "signup" ? "Create your account" : "Sign in to Saral Form"}</h2>
           <p className="muted">{mode === "signup" ? "Your personal workspace starts here." : "Pick up where you left off."}</p>
           <form onSubmit={submit} className="auth-form">
-            {mode === "signup" && (
-            )}
             <label>Email address <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" autoComplete="email" required /></label>
             <label>Password <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 8 characters" minLength={8} autoComplete={mode === "signup" ? "new-password" : "current-password"} required /></label>
             {error && <p className="form-error" role="alert">{error}</p>}
