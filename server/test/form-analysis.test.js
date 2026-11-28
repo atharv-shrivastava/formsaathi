@@ -342,3 +342,14 @@ test("keeps manual and OCR values together and rejects AI mapping when they conf
   );
   assert.deepEqual(mappings, []);
 });
+
+ 
+test("filters feedback and rating fields regardless of control type", () => {
+  const sanitized = sanitizeDetectedFields([
+    { id: "feedback-input", label: "Feedback", name: "feedback", tagName: "input", inputType: "text" },
+    { id: "rating-select", label: "Rate your experience", name: "experience_rating", tagName: "select", inputType: "select", options: ["1", "2", "3", "4", "5"] },
+    { id: "application", label: "Application Number", tagName: "input", inputType: "text" },
+    { id: "address", label: "Residential Address", tagName: "textarea", inputType: "textarea" }
+  ]);
+  assert.deepEqual(sanitized.map((field) => field.id), ["application", "address"]);
+});
