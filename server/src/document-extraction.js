@@ -4,6 +4,33 @@ const keyPattern = /^[a-z][a-z0-9_]{1,63}$/;
 const slugPattern = /^[a-z][a-z0-9_]{1,63}$/;
 
 const canonicalAliases = [
+  ["place_of_birth", ["place of birth", "birth place", "birthplace"]],
+  ["nationality", ["nationality", "national status"]],
+  ["marital_status", ["marital status", "marital state"]],
+  ["occupation", ["occupation", "profession", "nature of work", "employment type"]],
+  ["relation_to_applicant", ["relationship with applicant", "relation with applicant", "relationship to applicant"]],
+  ["mobile_number", ["mobile number", "mobile no", "contact number", "phone number", "telephone number"]],
+  ["email", ["email address", "e mail address", "email id", "e mail id"]],
+  ["house_number", ["house number", "house no", "flat number", "flat no", "door number"]],
+  ["street_address", ["street address", "street name", "road name", "street"]],
+  ["village", ["village", "village name"]],
+  ["tehsil", ["tehsil", "taluka", "sub district", "sub-district"]],
+  ["block", ["block", "development block"]],
+  ["district", ["district", "district name"]],
+  ["state", ["state", "state name", "province"]],
+  ["country", ["country", "country name"]],
+  ["postal_code", ["pin code", "pincode", "postal code", "zip code", "postcode"]],
+  ["voter_id_number", ["voter id", "voter id number", "epic number", "epic no"]],
+  ["driving_licence_number", ["driving licence number", "driving license number", "dl number", "driving licence no"]],
+  ["ration_card_number", ["ration card number", "ration card no"]],
+  ["application_number", ["application number", "application no", "application id", "application reference number"]],
+  ["reference_number", ["reference number", "reference no", "acknowledgement number", "acknowledgment number"]],
+  ["issuing_authority", ["issuing authority", "issued by", "issuing office"]],
+  ["bank_name", ["bank name", "name of bank"]],
+  ["branch_name", ["branch name", "bank branch", "branch"]],
+  ["monthly_income", ["monthly income", "income per month"]],
+  ["course_name", ["course name", "programme name", "program name", "degree name"]],
+  ["year_of_passing", ["year of passing", "passing year", "year passed", "completion year"]],
   ["father_name", ["father name", "fathers name", "name of father", "father full name", "father fullname"]],
   ["mother_name", ["mother name", "mothers name", "name of mother", "mother full name", "mother fullname"]],
   ["guardian_name", ["guardian name", "name of guardian", "legal guardian name", "parent name", "parents name"]],
@@ -34,6 +61,12 @@ const canonicalAliases = [
   ["postal_code", ["pin code", "pincode", "postal code", "zip code", "postcode"]],
   ["gender", ["gender", "sex"]]
 ];
+
+const nonDataFieldPattern = /\\b(feedback|comments?|suggestions?|reviews?|complaints?|testimonials?|bug reports?|report a problem|how can we improve|tell us what you think|share your thoughts|rate us|rating|satisfaction survey)\\b/i;
+
+function isNonDataField(label, key) {
+  return nonDataFieldPattern.test(String(label || "") + " " + String(key || ""));
+}
 
 function compact(value, maxLength) {
   return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, maxLength);
@@ -192,7 +225,7 @@ export function validateDocumentExtraction(parsed, ocrText) {
     if (!raw || typeof raw !== "object") continue;
     const label = compact(raw.label, 120);
     const value = compact(raw.value, 500);
-    if (!label || !value) continue;
+    if (!label || !value || isNonDataField(label, raw.key)) continue;
 
     const modelKey = canonicalizeFactKey(raw.key, label);
     if (!modelKey || !keyPattern.test(modelKey)) continue;
@@ -221,7 +254,7 @@ export function mergeDocumentFacts(primaryFacts, fallbackFacts) {
   for (const fact of [...(primaryFacts || []), ...(fallbackFacts || [])]) {
     const key = canonicalizeFactKey(fact?.key, fact?.label) || slugify(fact?.key) || slugify(fact?.label);
     const value = compact(fact?.value, 500);
-    if (!key || !value) continue;
+    if (!key || !value || isNonDataField(fact?.label, fact?.key)) continue;
     const dedupeKey = key + "\u0000" + normalizeForMatch(value);
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
