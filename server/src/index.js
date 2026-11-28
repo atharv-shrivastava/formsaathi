@@ -319,7 +319,6 @@ app.post(
       }
 
       response.json({
-        text: result.text,
         facts,
         documentType,
         aiExtractionUsed,
