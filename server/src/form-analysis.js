@@ -139,10 +139,14 @@ function valueForField(fieldKind, fact) {
   return fieldKind === "first_name" ? parts.firstName : parts.lastName;
 }
 
-function isFeedbackTextarea(field) {
-  if (String(field.tagName || "").toLowerCase() !== "textarea") return false;
-  const context = [field.label, field.name, field.placeholder].filter(Boolean).join(" ");
-  return /\b(feedback|comments?|suggestions?|reviews?|complaints?|remarks?|testimonials?|bug reports?|report a problem|how can we improve|tell us what you think|share your thoughts)\b/i.test(context);
+const nonDataFieldPattern = /\b(feedback|comments?|suggestions?|reviews?|complaints?|testimonials?|bug reports?|report a problem|how can we improve|tell us what you think|share your thoughts|rate your experience|overall rating|satisfaction survey|website rating)\b/i;
+
+function isNoiseField(field) {
+  const context = [
+    field.label, field.name, field.placeholder, field.id,
+    field.ariaLabel, field.ariaDescribedBy
+  ].filter(Boolean).join(" ");
+  return nonDataFieldPattern.test(context);
 }
 
 function meaningfulTokens(value) {
@@ -290,7 +294,7 @@ export function sanitizeDetectedFields(rawFields) {
     const isContentEditable = raw.isContentEditable === true && ["div", "span"].includes(tagName);
     if (!["input", "textarea", "select"].includes(tagName) && !isContentEditable) continue;
     if (blockedInputTypes.has(inputType)) continue;
-    if (isFeedbackTextarea(raw)) continue;
+    if (isNoiseField(raw)) continue;
     seen.add(id);
 
     const options = Array.isArray(raw.options)
