@@ -115,3 +115,25 @@ test("extracts broad government-document fields and ignores feedback noise", () 
     "nationality", "occupation", "village", "tehsil", "district", "application_number", "issuing_authority"
   ]);
 });
+
+ 
+test("filters feedback, survey and rating noise across extracted document fields", () => {
+  const text = [
+    "Applicant Name: Alex Demo",
+    "Application Number: APP-2048",
+    "Feedback: Great service",
+    "Rate your experience: 5",
+    "Overall Rating: Excellent"
+  ].join("\n");
+  const result = validateDocumentExtraction({
+    documentType: "Application",
+    facts: [
+      { key: "applicant_name", label: "Applicant Name", value: "Alex Demo", confidence: 0.95, evidence: "Applicant Name: Alex Demo" },
+      { key: "application_number", label: "Application Number", value: "APP-2048", confidence: 0.95, evidence: "Application Number: APP-2048" },
+      { key: "feedback", label: "Feedback", value: "Great service", confidence: 0.99, evidence: "Feedback: Great service" },
+      { key: "experience_rating", label: "Rate your experience", value: "5", confidence: 0.99, evidence: "Rate your experience: 5" },
+      { key: "overall_rating", label: "Overall Rating", value: "Excellent", confidence: 0.99, evidence: "Overall Rating: Excellent" }
+    ]
+  }, text);
+  assert.deepEqual(result.facts.map((fact) => fact.key), ["applicant_name", "application_number"]);
+});
