@@ -46,17 +46,24 @@ function getLabel(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEl
   return parentText.slice(0, 100) || "Unlabelled field";
 }
 
-function isFeedbackTextarea(element: HTMLTextAreaElement): boolean {
-  const context = [
-    getLabel(element),
-    element.name,
-    element.id,
-    element.placeholder,
-    element.getAttribute("aria-label"),
-    element.getAttribute("aria-describedby")
-  ].filter(Boolean).join(" ");
+const nonDataFieldPattern = /\b(feedback|comments?|suggestions?|reviews?|complaints?|testimonials?|bug reports?|report a problem|how can we improve|tell us what you think|share your thoughts|rate your experience|overall rating|satisfaction survey|website rating)\b/i;
 
-  return /\b(feedback|comments?|suggestions?|reviews?|complaints?|remarks?|testimonials?|bug reports?|report a problem|how can we improve|tell us what you think|share your thoughts)\b/i.test(context);
+function isNoiseField(element: HTMLElement): boolean {
+  const semanticLabel = element instanceof HTMLInputElement ||
+    element instanceof HTMLTextAreaElement ||
+    element instanceof HTMLSelectElement
+      ? getLabel(element)
+      : "";
+  const context = [
+    semanticLabel,
+    element.getAttribute("name"),
+    element.id,
+    element.getAttribute("placeholder"),
+    element.getAttribute("aria-label"),
+    element.getAttribute("aria-describedby"),
+    element.getAttribute("title")
+  ].filter(Boolean).join(" ");
+  return nonDataFieldPattern.test(context);
 }
 
 function collectOpenShadowElements(root: Document | ShadowRoot): HTMLElement[] {
@@ -74,7 +81,7 @@ function scanPage(): ScanResult {
       if ("disabled" in element && element.disabled) return false;
       if ("readOnly" in element && element.readOnly) return false;
       if (element instanceof HTMLInputElement && ["hidden", "password", "checkbox", "radio", "submit", "button", "reset", "image", "file"].includes(element.type)) return false;
-      if (element instanceof HTMLTextAreaElement && isFeedbackTextarea(element)) return false;
+      if (isNoiseField(element)) return false;
       if (element.getAttribute("role") === "textbox" && !element.isContentEditable) return false;
       if (element.getAttribute("aria-hidden") === "true") return false;
       return true;
