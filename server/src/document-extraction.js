@@ -62,7 +62,7 @@ const canonicalAliases = [
   ["gender", ["gender", "sex"]]
 ];
 
-const nonDataFieldPattern = /\\b(feedback|comments?|suggestions?|reviews?|complaints?|testimonials?|bug reports?|report a problem|how can we improve|tell us what you think|share your thoughts|rate us|rating|satisfaction survey)\\b/i;
+const nonDataFieldPattern = /\b(feedback|comments?|suggestions?|reviews?|complaints?|testimonials?|bug reports?|report a problem|how can we improve|tell us what you think|share your thoughts|rate us|rating|satisfaction survey)\b/i;
 
 function isNonDataField(label, key) {
   return nonDataFieldPattern.test(String(label || "") + " " + String(key || ""));
