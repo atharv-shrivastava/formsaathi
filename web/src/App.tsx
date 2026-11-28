@@ -649,39 +649,6 @@ function Workspace({ user, onSignOut }: WorkspaceProps) {
     }
   }
 
-  async function saveManualFact(factKey: string, value: string) {
-    const cleanValue = value.trim().replace(/\\s{2,}/g, " ");
-    if (!cleanValue) throw new Error("Enter a value before saving.");
-    const current = profileFacts.find((item) => item.fact_key === factKey);
-    if (current && current.fact_value !== cleanValue) {
-      const confirmed = window.confirm(
-        "Replace the saved " + displayFactKey(factKey) + " value with the new value?"
-      );
-      if (!confirmed) return;
-    }
-    clearNotice();
-    setBusy(true);
-    try {
-      const { error: saveError } = await client.from("profile_facts").upsert({
-        user_id: user.id,
-        fact_key: factKey,
-        fact_label: displayFactKey(factKey),
-        fact_value: cleanValue,
-        source_document_id: null,
-        confidence: 1,
-        verified: true
-      }, { onConflict: "user_id,fact_key" });
-      if (saveError) throw saveError;
-      setMessage(displayFactKey(factKey) + " saved to your verified profile.");
-      await refreshData();
-    } catch (reason) {
-      setError(messageFor(reason));
-      throw reason;
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function updateFactValue(fact: ExtractedFact, value: string) {
     const cleanValue = value.trim().replace(/\s{2,}/g, " ");
     if (!cleanValue) {
