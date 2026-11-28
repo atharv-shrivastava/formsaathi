@@ -149,7 +149,6 @@ function AuthScreen() {
   const [mode, setMode] = useState<AuthMode>("signup");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -166,7 +165,7 @@ function AuthScreen() {
           email: email.trim(),
           password,
           options: {
-            data: { full_name: fullName.trim() },
+            data: { username: email.trim().split("@")[0] },
             emailRedirectTo: window.location.origin
           }
         });
@@ -221,7 +220,6 @@ function AuthScreen() {
           <p className="muted">{mode === "signup" ? "Your personal workspace starts here." : "Pick up where you left off."}</p>
           <form onSubmit={submit} className="auth-form">
             {mode === "signup" && (
-              <label>Full name <input value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Enter your name" autoComplete="name" required /></label>
             )}
             <label>Email address <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" autoComplete="email" required /></label>
             <label>Password <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 8 characters" minLength={8} autoComplete={mode === "signup" ? "new-password" : "current-password"} required /></label>
@@ -252,6 +250,9 @@ function Workspace({ user, onSignOut }: WorkspaceProps) {
   const [page, setPage] = useState<Page>("overview");
   const [documents, setDocuments] = useState<UserDocument[]>([]);
   const [facts, setFacts] = useState<ExtractedFact[]>([]);
+  const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
+  const [selectedDocumentFacts, setSelectedDocumentFacts] = useState<ExtractedFact[]>([]);
+  const [documentFactsLoading, setDocumentFactsLoading] = useState(false);
   const [profileFacts, setProfileFacts] = useState<ProfileFact[]>([]);
   const [applications, setApplications] = useState<TrackedApplication[]>([]);
   const [loading, setLoading] = useState(true);
@@ -269,7 +270,7 @@ function Workspace({ user, onSignOut }: WorkspaceProps) {
     setError("");
     const [documentResult, factResult, profileResult, applicationResult] = await Promise.all([
       client.from("documents").select("*").order("created_at", { ascending: false }),
-      client.from("extracted_facts").select("*").order("created_at", { ascending: false }).limit(300),
+      client.from("extracted_facts").select("*").eq("review_status", "pending").order("created_at", { ascending: false }).limit(500),
       client.from("profile_facts").select("*").order("fact_key", { ascending: true }),
       client.from("applications").select("*").order("created_at", { ascending: false })
     ]);
@@ -283,17 +284,69 @@ function Workspace({ user, onSignOut }: WorkspaceProps) {
   }, [client]);
 
   useEffect(() => {
-    const fullName = typeof user.user_metadata?.full_name === "string" ? user.user_metadata.full_name.trim() : "";
-    if (fullName) {
-      void client.from("profiles").upsert({ id: user.id, full_name: fullName }, { onConflict: "id" });
+    const usernameFromMetadata = typeof user.user_metadata?.username === "string"
+      ? user.user_metadata.username.trim()
+      : "";
+    const accountUsername = usernameFromMetadata || user.email?.split("@")[0]?.trim() || "";
+    if (accountUsername) {
+      void client.from("profiles").upsert(
+        { id: user.id, full_name: accountUsername },
+        { onConflict: "id" }
+      );
+      // Seed applicant_name once from the signed-in account username. Never
+      // overwrite an already reviewed applicant name from a source document.
+      void client.from("profile_facts").upsert({
+        user_id: user.id,
+        fact_key: "applicant_name",
+        fact_label: "Applicant name (account username)",
+        fact_value: accountUsername,
+        source_document_id: null,
+        confidence: 1,
+        verified: true
+      }, { onConflict: "user_id,fact_key", ignoreDuplicates: true });
     } else {
       void client.from("profiles").upsert({ id: user.id }, { onConflict: "id", ignoreDuplicates: true });
     }
     void refreshData();
-  }, [client, refreshData, user.id]);
+  }, [client, refreshData, user.id, user.email, user.user_metadata]);
 
   const pendingFacts = useMemo(() => facts.filter((fact) => fact.review_status === "pending"), [facts]);
   const verifiedFacts = useMemo(() => profileFacts.filter((fact) => fact.verified), [profileFacts]);
+
+  useEffect(() => {
+    if (documents.length === 0) {
+      setSelectedDocumentId(null);
+      setSelectedDocumentFacts([]);
+      return;
+    }
+    if (!selectedDocumentId || !documents.some((document) => document.id === selectedDocumentId)) {
+      setSelectedDocumentId(documents[0].id);
+    }
+  }, [documents, selectedDocumentId]);
+
+  useEffect(() => {
+    if (!selectedDocumentId) {
+      setSelectedDocumentFacts([]);
+      return;
+    }
+    let active = true;
+    setDocumentFactsLoading(true);
+    void client.from("extracted_facts")
+      .select("*")
+      .eq("document_id", selectedDocumentId)
+      .order("created_at", { ascending: false })
+      .then(({ data, error: queryError }) => {
+        if (!active) return;
+        if (queryError) {
+          setError(queryError.message);
+          setSelectedDocumentFacts([]);
+        } else {
+          setSelectedDocumentFacts((data || []) as ExtractedFact[]);
+        }
+        setDocumentFactsLoading(false);
+      });
+    return () => { active = false; };
+  }, [client, selectedDocumentId, facts]);
   const displayName = user.user_metadata?.full_name || user.email?.split("@")[0] || "there";
   const pageInfo = pageTitles[page];
 
@@ -790,13 +843,15 @@ function Workspace({ user, onSignOut }: WorkspaceProps) {
                 <ProfilePage
                   verifiedFacts={verifiedFacts}
                   pendingFacts={pendingFacts}
-                  approvedDocumentFacts={facts.filter((fact) => fact.review_status === "approved" && !belongsInGeneralProfile(fact.fact_key))}
+                  selectedDocumentFacts={selectedDocumentFacts}
                   documents={documents}
+                  selectedDocumentId={selectedDocumentId}
+                  onSelectDocument={setSelectedDocumentId}
+                  documentFactsLoading={documentFactsLoading}
                   onApprove={approveFact}
                   onApproveSelected={approveSelectedFacts}
                   onReject={rejectFact}
                   onUpdate={updateFactValue}
-                  onManualSave={saveManualFact}
                   busy={busy}
                 />
               )}
@@ -968,212 +1023,145 @@ function DocumentsPage({
   );
 }
 
-function ProfilePage({ verifiedFacts, pendingFacts, approvedDocumentFacts, documents, onApprove, onApproveSelected, onReject, onUpdate, onManualSave, busy }: {
+function ProfilePage({ verifiedFacts, pendingFacts, selectedDocumentFacts, documents, selectedDocumentId, onSelectDocument, documentFactsLoading, onApprove, onApproveSelected, onReject, onUpdate, busy }: {
   verifiedFacts: ProfileFact[];
   pendingFacts: ExtractedFact[];
-  approvedDocumentFacts: ExtractedFact[];
+  selectedDocumentFacts: ExtractedFact[];
   documents: UserDocument[];
+  selectedDocumentId: string | null;
+  onSelectDocument: (documentId: string) => void;
+  documentFactsLoading: boolean;
   onApprove: (fact: ExtractedFact) => void;
   onApproveSelected: (facts: ExtractedFact[]) => void;
   onReject: (fact: ExtractedFact) => void;
   onUpdate: (fact: ExtractedFact, value: string) => void;
-  onManualSave: (factKey: string, value: string) => Promise<void>;
   busy: boolean;
 }) {
   const [editingFactId, setEditingFactId] = useState<string | null>(null);
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
-  const [manualValues, setManualValues] = useState<Record<string, string>>({});
-  const [manualError, setManualError] = useState("");
   const [selectedFactIds, setSelectedFactIds] = useState<string[]>([]);
+  const selectedDocument = documents.find((document) => document.id === selectedDocumentId);
+  const documentPendingFacts = pendingFacts.filter((fact) => fact.document_id === selectedDocumentId);
+  const approvedFactsForDocument = selectedDocumentFacts.filter((fact) => fact.review_status === "approved");
+
   useEffect(() => {
-    const currentPendingIds = new Set(pendingFacts.map((fact) => fact.id));
+    const currentPendingIds = new Set(documentPendingFacts.map((fact) => fact.id));
     setSelectedFactIds((current) => current.filter((id) => currentPendingIds.has(id)));
-  }, [pendingFacts]);
-  const docFor = (id: string) => documents.find((document) => document.id === id);
-  const docName = (id: string) => docFor(id)?.filename || "Source document";
-  const pendingGroups = pendingFacts.reduce<Record<string, ExtractedFact[]>>((groups, fact) => {
-    (groups[fact.document_id] ||= []).push(fact);
-    return groups;
-  }, {});
+  }, [documentPendingFacts]);
+
   function toggleFact(id: string, checked: boolean) {
     setSelectedFactIds((current) => checked
       ? Array.from(new Set([...current, id]))
       : current.filter((item) => item !== id));
   }
-  function toggleDocumentGroup(facts: ExtractedFact[], checked: boolean) {
-    const ids = facts.map((fact) => fact.id);
-    setSelectedFactIds((current) => checked
-      ? Array.from(new Set([...current, ...ids]))
-      : current.filter((id) => !ids.includes(id)));
-  }
-  const manualFields = [
-    { key: "applicant_name", label: "Applicant name", type: "text" },
-    { key: "father_name", label: "Father's name", type: "text" },
-    { key: "mother_name", label: "Mother's name", type: "text" },
-    { key: "guardian_name", label: "Guardian's name", type: "text" },
-    { key: "date_of_birth", label: "Date of birth", type: "text" },
-    { key: "mobile_number", label: "Mobile number", type: "tel" },
-    { key: "email", label: "Email address", type: "email" },
-    { key: "address", label: "Residential address", type: "text" },
-    { key: "postal_code", label: "PIN / postal code", type: "text" },
-    { key: "district", label: "District", type: "text" },
-    { key: "state", label: "State", type: "text" },
-    { key: "gender", label: "Gender", type: "text" },
-    { key: "annual_income", label: "Annual family income", type: "text" },
-    { key: "caste_category", label: "Category", type: "text" },
-    { key: "bank_account_number", label: "Bank account number", type: "text" },
-    { key: "ifsc_code", label: "IFSC code", type: "text" }
-  ] as const;
-  function valueFor(key: string) {
-    return manualValues[key] ?? verifiedFacts.find((fact) => fact.fact_key === key)?.fact_value ?? "";
-  }
-  async function saveManual(key: string) {
-    setManualError("");
-    try {
-      await onManualSave(key, valueFor(key));
-    } catch (reason) {
-      setManualError(messageFor(reason));
-    }
-  }
+
   return (
     <div className="page-content">
-      <section className="surface-card manual-profile-card">
-        <div className="section-head"><div><p className="eyebrow">Enter information yourself</p><h3>Manual profile entry</h3><p className="muted">No document upload or OCR required. Save each value to make it available to the extension.</p></div><span className="soft-badge">You control the data</span></div>
-        <div className="manual-profile-grid">
-          {manualFields.map((field) => (
-            <label className="manual-profile-field" key={field.key}>
-              <span>{field.label}</span>
-              <div className="manual-profile-control">
-                <input
-                  type={field.type}
-                  value={valueFor(field.key)}
-                  onChange={(event) => setManualValues((current) => ({ ...current, [field.key]: event.target.value }))}
-                  placeholder={"Enter " + field.label.toLowerCase()}
-                  autoComplete="off"
-                />
-                <button className="mini-button" type="button" disabled={busy || !valueFor(field.key).trim()} onClick={() => void saveManual(field.key)}>
-                  {verifiedFacts.some((fact) => fact.fact_key === field.key) ? "Update" : "Save"}
-                </button>
-              </div>
-            </label>
-          ))}
-        </div>
-        {manualError && <p className="form-error" role="alert">{manualError}</p>}
-        <p className="inline-note"><span>ⓘ</span> Manually entered values are marked as user-verified after you save them. Check spelling and numbers carefully. You can update them here at any time.</p>
-      </section>
-      <div className="profile-intro"><div><div className="profile-shield">◈</div><div><strong>Your information profile</strong><p>Only values you approve are marked as reviewed and made available for future form matching.</p></div></div><span className="reviewed-count">{verifiedFacts.length} reviewed</span></div>
+      <div className="profile-intro"><div><div className="profile-shield">◈</div><div><strong>Your information profile</strong><p>Applicant name is seeded from your account username. Other reusable details are added when you review extracted values.</p></div></div><span className="reviewed-count">{verifiedFacts.length} reviewed</span></div>
+
       <section className="surface-card profile-section">
-        <div className="section-head"><div><p className="eyebrow">Saved information</p><h3>Reviewed profile</h3></div><span className="soft-badge">{verifiedFacts.length} fields</span></div>
-        {verifiedFacts.length === 0 ? <EmptyState title="Nothing verified yet" text="Enter information manually above or run OCR on a document and approve the values you want to save here." /> : (
+        <div className="section-head"><div><p className="eyebrow">Reusable information</p><h3>Verified profile</h3></div><span className="soft-badge">{verifiedFacts.length} fields</span></div>
+        {verifiedFacts.length === 0 ? <EmptyState title="No reviewed information yet" text="Upload a document and approve the values you want Saral Form to reuse." /> : (
           <div className="fact-grid">{verifiedFacts.map((fact) => (
-            <div className="fact-card" key={fact.id}><div className="fact-label">{fact.fact_label || displayFactKey(fact.fact_key)} <span className="verified-dot">✓ Reviewed</span></div><strong>{fact.fact_value}</strong><small>Source: {fact.source_document_id ? docName(fact.source_document_id) : "Manually added"}</small></div>
+            <div className="fact-card" key={fact.id}>
+              <div className="fact-label">{fact.fact_label || displayFactKey(fact.fact_key)} <span className="verified-dot">✓ Reviewed</span></div>
+              <strong>{fact.fact_value}</strong>
+              <small>Source: {fact.source_document_id ? (documents.find((document) => document.id === fact.source_document_id)?.filename || "Source document") : "Account username"}</small>
+            </div>
           ))}</div>
         )}
       </section>
+
       <section className="surface-card profile-section">
-        <div className="section-head"><div><p className="eyebrow">Stored with source documents</p><h3>Document-specific information</h3><p className="muted">Identifiers, certificate details and academic records stay linked to the document they came from.</p></div><span className="soft-badge">{approvedDocumentFacts.length} approved</span></div>
-        {approvedDocumentFacts.length === 0 ? <EmptyState title="No document-specific values approved yet" text="Approve a certificate number, identity number or other document-only field to keep it here." /> : (
-          <div className="candidate-document-groups">
-            {Object.entries(approvedDocumentFacts.reduce<Record<string, ExtractedFact[]>>((groups, fact) => {
-              (groups[fact.document_id] ||= []).push(fact);
-              return groups;
-            }, {})).map(([documentId, groupFacts]) => (
-              <section className="candidate-document-group" key={documentId}>
-                <div className="candidate-document-heading"><div><strong>{documents.find((document) => document.id === documentId)?.document_type || documents.find((document) => document.id === documentId)?.filename || "Source document"}</strong><small>{documents.find((document) => document.id === documentId)?.filename || "Document"} · {groupFacts.length} approved value(s)</small></div></div>
-                <div className="candidate-list">
-                  {groupFacts.map((fact) => (
-                    <article className="candidate-row" key={fact.id}>
-                      <div className="candidate-main"><div className="candidate-label">{fact.fact_label || displayFactKey(fact.fact_key)}</div><strong>{fact.fact_value}</strong><small>✓ Approved · retained in this document's record</small></div>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            ))}
-          </div>
-        )}
+        <div className="section-head">
+          <div><p className="eyebrow">One document at a time</p><h3>Extracted document details</h3><p className="muted">Choose a file to see only the fields extracted from that file.</p></div>
+          <span className="soft-badge">{approvedFactsForDocument.length} approved</span>
+        </div>
+        <label className="category-picker document-fact-picker">
+          <span>Document file</span>
+          <select value={selectedDocumentId || ""} onChange={(event) => onSelectDocument(event.target.value)} disabled={documents.length === 0}>
+            {documents.length === 0 && <option value="">No documents uploaded</option>}
+            {documents.map((document) => <option key={document.id} value={document.id}>{document.filename}</option>)}
+          </select>
+        </label>
+        {!selectedDocument ? <EmptyState title="No document selected" text="Upload a document to see its extracted details here." /> :
+          documentFactsLoading ? <div className="content-loading">Loading details for {selectedDocument.filename}…</div> :
+          approvedFactsForDocument.length === 0 ? <EmptyState title="No approved details in this file yet" text="Review the pending extracted fields for this document below, then approve the values you trust." /> : (
+            <div className="candidate-list">
+              {approvedFactsForDocument.map((fact) => (
+                <article className="candidate-row" key={fact.id}>
+                  <div className="candidate-main">
+                    <div className="candidate-label">{fact.fact_label || displayFactKey(fact.fact_key)}</div>
+                    <strong>{fact.fact_value}</strong>
+                    <small>✓ Approved · {selectedDocument.filename}</small>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )
+        }
       </section>
+
       <section className="surface-card review-section">
-        <div className="section-head"><div><p className="eyebrow">Needs your review</p><h3>Extracted candidates</h3><p className="muted">Approve reusable personal details into your general profile. Document identifiers and certificate-specific values remain attached to their source document.</p></div><span className={pendingFacts.length ? "review-count active" : "review-count"}>{pendingFacts.length} pending</span></div>
-        {pendingFacts.length === 0 ? <EmptyState title="You're all caught up" text="New OCR results will appear here for your review." /> : (
+        <div className="section-head">
+          <div><p className="eyebrow">Review this file</p><h3>{selectedDocument ? selectedDocument.filename : "Extracted candidates"}</h3><p className="muted">Only pending values from the selected document are shown here. Document-only identifiers stay linked to their source file.</p></div>
+          <span className={documentPendingFacts.length ? "review-count active" : "review-count"}>{documentPendingFacts.length} pending</span>
+        </div>
+        {documentPendingFacts.length === 0 ? <EmptyState title="No pending values for this file" text="Choose another document or upload a new one to review its extracted fields." /> : (
           <>
             <div className="review-bulk-toolbar">
               <label className="candidate-select-all"><input
                 type="checkbox"
-                checked={pendingFacts.length > 0 && pendingFacts.every((fact) => selectedFactIds.includes(fact.id))}
-                onChange={(event) => setSelectedFactIds(event.target.checked ? pendingFacts.map((fact) => fact.id) : [])}
+                checked={documentPendingFacts.length > 0 && documentPendingFacts.every((fact) => selectedFactIds.includes(fact.id))}
+                onChange={(event) => setSelectedFactIds(event.target.checked ? documentPendingFacts.map((fact) => fact.id) : [])}
                 disabled={busy}
-              /><span>Select all detected fields</span></label>
-              <button className="button primary candidate-bulk-save" disabled={busy || selectedFactIds.length === 0} onClick={() => onApproveSelected(pendingFacts.filter((fact) => selectedFactIds.includes(fact.id)))}>
+              /><span>Select all fields in this file</span></label>
+              <button className="button primary candidate-bulk-save" disabled={busy || selectedFactIds.length === 0} onClick={() => onApproveSelected(documentPendingFacts.filter((fact) => selectedFactIds.includes(fact.id)))}>
                 Approve {selectedFactIds.length ? selectedFactIds.length + " selected" : "selected"}
               </button>
             </div>
-            <div className="candidate-document-groups">
-              {Object.entries(pendingGroups).map(([documentId, groupFacts]) => {
-                const source = docFor(documentId);
-                const selectedCount = groupFacts.filter((fact) => selectedFactIds.includes(fact.id)).length;
-                const allSelected = selectedCount === groupFacts.length;
+            <div className="candidate-list">
+              {documentPendingFacts.map((fact) => {
+                const isEditing = editingFactId === fact.id;
+                const draft = draftValues[fact.id] ?? fact.fact_value;
+                const fieldLabel = fact.fact_label || displayFactKey(fact.fact_key);
                 return (
-                  <section className="candidate-document-group" key={documentId}>
-                    <div className="candidate-document-heading">
-                      <div><strong>{source?.document_type || source?.filename || "Source document"}</strong><small>{source?.filename || "Document"} · {groupFacts.length} detected field(s)</small></div>
-                      <label className="candidate-select-all"><input
-                        type="checkbox"
-                        checked={allSelected}
-                        onChange={(event) => toggleDocumentGroup(groupFacts, event.target.checked)}
-                        disabled={busy}
-                      /><span>{allSelected ? "Selected" : "Select document"}</span></label>
+                  <article className="candidate-row" key={fact.id}>
+                    <label className="candidate-select">
+                      <input type="checkbox" checked={selectedFactIds.includes(fact.id)} onChange={(event) => toggleFact(fact.id, event.target.checked)} disabled={busy} />
+                      <span>Select</span>
+                    </label>
+                    <div className="candidate-main">
+                      <div className="candidate-label">{fieldLabel}</div>
+                      {isEditing ? (
+                        <input className="candidate-edit-input" aria-label={"Edit " + fieldLabel} value={draft}
+                          onChange={(event) => setDraftValues((current) => ({ ...current, [fact.id]: event.target.value }))} autoFocus />
+                      ) : <strong>{fact.fact_value}</strong>}
+                      <small>{fact.confidence !== null ? "Extraction confidence " + Math.round(fact.confidence * 100) + "%" : "Confidence unavailable"}</small>
+                      {fact.evidence && <p className="evidence">“{fact.evidence}”</p>}
                     </div>
-                    <div className="candidate-list">
-                      {groupFacts.map((fact) => {
-                        const isEditing = editingFactId === fact.id;
-                        const draft = draftValues[fact.id] ?? fact.fact_value;
-                        const fieldLabel = fact.fact_label || displayFactKey(fact.fact_key);
-                        return (
-                          <article className="candidate-row" key={fact.id}>
-                            <label className="candidate-select">
-                              <input type="checkbox" checked={selectedFactIds.includes(fact.id)} onChange={(event) => toggleFact(fact.id, event.target.checked)} disabled={busy} />
-                              <span>Select</span>
-                            </label>
-                            <div className="candidate-main">
-                              <div className="candidate-label">{fieldLabel}</div>
-                              {isEditing ? (
-                                <input
-                                  className="candidate-edit-input"
-                                  aria-label={"Edit " + fieldLabel}
-                                  value={draft}
-                                  onChange={(event) => setDraftValues((current) => ({ ...current, [fact.id]: event.target.value }))}
-                                  autoFocus
-                                />
-                              ) : <strong>{fact.fact_value}</strong>}
-                              <small>{fact.confidence !== null ? "Extraction confidence " + Math.round(fact.confidence * 100) + "%" : "Confidence unavailable"}</small>
-                              {fact.evidence && <p className="evidence">“{fact.evidence}”</p>}
-                            </div>
-                            <div className="candidate-actions">
-                              {isEditing ? (
-                                <>
-                                  <button className="button primary candidate-save" disabled={busy || !draft.trim()} onClick={() => { onUpdate(fact, draft); setEditingFactId(null); }}>Save edit</button>
-                                  <button className="text-button reject-button" disabled={busy} onClick={() => setEditingFactId(null)}>Cancel</button>
-                                </>
-                              ) : (
-                                <>
-                                  <button className="text-button edit-button" disabled={busy} onClick={() => { setDraftValues((current) => ({ ...current, [fact.id]: fact.fact_value })); setEditingFactId(fact.id); }}>Edit</button>
-                                  <button className="button approve-button" disabled={busy} onClick={() => onApprove(fact)}>Use this value</button>
-                                  <button className="text-button reject-button" disabled={busy} onClick={() => { toggleFact(fact.id, false); onReject(fact); }}>Dismiss</button>
-                                </>
-                              )}
-                            </div>
-                          </article>
-                        );
-                      })}
+                    <div className="candidate-actions">
+                      {isEditing ? (
+                        <>
+                          <button className="button primary candidate-save" disabled={busy || !draft.trim()} onClick={() => { onUpdate(fact, draft); setEditingFactId(null); }}>Save edit</button>
+                          <button className="text-button reject-button" disabled={busy} onClick={() => setEditingFactId(null)}>Cancel</button>
+                        </>
+                      ) : (
+                        <>
+                          <button className="text-button edit-button" disabled={busy} onClick={() => { setDraftValues((current) => ({ ...current, [fact.id]: fact.fact_value })); setEditingFactId(fact.id); }}>Edit</button>
+                          <button className="button approve-button" disabled={busy} onClick={() => onApprove(fact)}>Use this value</button>
+                          <button className="text-button reject-button" disabled={busy} onClick={() => { toggleFact(fact.id, false); onReject(fact); }}>Dismiss</button>
+                        </>
+                      )}
                     </div>
-                  </section>
+                  </article>
                 );
               })}
             </div>
           </>
         )}
       </section>
-      <p className="inline-note"><span>ⓘ</span> You can edit OCR candidates before approving them. OCR confidence is a technical estimate, not proof that a value is correct. Always compare it with the original document.</p>
+      <p className="inline-note"><span>ⓘ</span> OCR confidence is a technical estimate, not proof that a value is correct. Always compare it with the selected original document.</p>
     </div>
   );
 }
