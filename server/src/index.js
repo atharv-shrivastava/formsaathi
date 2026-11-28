@@ -195,6 +195,23 @@ function validateUploadedFile(file, response, imageOnly = false) {
 // applies a stricter per-user quota and one-at-a-time processing guard.
 let ocrBusy = false;
 
+async function mapWithConcurrency(items, concurrency, mapper) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.max(1, Math.min(items.length, concurrency));
+
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      results[index] = await mapper(items[index], index);
+    }
+  }));
+
+  return results;
+}
+
 app.post(
   "/api/ocr",
   applyRateLimit(ocrRateLimits, 8, 5 * 60_000, "OCR request"),
@@ -218,9 +235,7 @@ app.post(
 
       const apiKey = process.env.GEMINI_API_KEY;
       if (apiKey && chunks.length) {
-        const extractedFacts = [];
-        const failedSegments = [];
-        for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
+        const chunkResults = await mapWithConcurrency(chunks, 2, async (chunkText, chunkIndex) => {
           try {
             const parsed = await callGeminiJson({
               apiKey,
@@ -228,7 +243,7 @@ app.post(
               contents: [{
                 role: "user",
                 parts: [{
-                  text: buildDocumentExtractionPrompt(chunks[chunkIndex], {
+                  text: buildDocumentExtractionPrompt(chunkText, {
                     index: chunkIndex,
                     total: chunks.length
                   })
@@ -257,19 +272,31 @@ app.post(
               },
               maxOutputTokens: 8192
             });
-            const validated = validateDocumentExtraction(parsed, chunks[chunkIndex]);
-            if (!documentType && validated.documentType !== "Unknown document") {
-              documentType = validated.documentType;
-            }
-            extractedFacts.push(...validated.facts);
-            processedChunks += 1;
+            return {
+              index: chunkIndex,
+              validated: validateDocumentExtraction(parsed, chunkText)
+            };
           } catch (extractionError) {
-            failedSegments.push(chunkIndex + 1);
             console.warn(
               "Gemini document extraction failed for OCR segment " + (chunkIndex + 1) + ":",
               extractionError instanceof Error ? extractionError.message : extractionError
             );
+            return { index: chunkIndex, error: true };
           }
+        });
+
+        const extractedFacts = [];
+        const failedSegments = [];
+        for (const chunkResult of chunkResults) {
+          if (!chunkResult?.validated) {
+            failedSegments.push(chunkResult?.index + 1);
+            continue;
+          }
+          if (!documentType && chunkResult.validated.documentType !== "Unknown document") {
+            documentType = chunkResult.validated.documentType;
+          }
+          extractedFacts.push(...chunkResult.validated.facts);
+          processedChunks += 1;
         }
 
         if (processedChunks > 0) {
@@ -292,7 +319,6 @@ app.post(
       }
 
       response.json({
-        text: result.text,
         facts,
         documentType,
         aiExtractionUsed,
@@ -382,17 +408,19 @@ async function loadVerifiedProfileFacts(accessToken) {
   }));
 }
 
-async function loadApprovedDocumentFacts(accessToken) {
+async function loadApprovedDocumentFacts(accessToken, documentId = null) {
   const userClient = createUserScopedClient(accessToken);
   const pageSize = 1000;
   const maximumFacts = 5000;
   const facts = [];
 
   for (let offset = 0; offset < maximumFacts; offset += pageSize) {
-    const { data, error } = await userClient
+    let query = userClient
       .from("extracted_facts")
       .select("id,fact_key,fact_label,fact_value,document_id,confidence,evidence,created_at")
-      .eq("review_status", "approved")
+      .eq("review_status", "approved");
+    if (documentId) query = query.eq("document_id", documentId);
+    const { data, error } = await query
       .order("created_at", { ascending: false })
       .range(offset, offset + pageSize - 1);
     if (error) throw new Error("Could not retrieve approved document-specific values.");
@@ -441,10 +469,15 @@ app.get("/api/profile/autofill-facts", async (request, response) => {
     return response.status(401).json({ error: "Sign in to Saral Form to retrieve approved autofill values." });
   }
 
+  const requestedDocumentId = String(request.query.documentId || "").trim();
+  if (requestedDocumentId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestedDocumentId)) {
+    return response.status(400).json({ error: "The requested document identifier is invalid." });
+  }
+
   try {
     const [generalFacts, documentFacts, pendingDocumentFactCount] = await Promise.all([
       loadVerifiedProfileFacts(request.formSaathiAccessToken),
-      loadApprovedDocumentFacts(request.formSaathiAccessToken),
+      loadApprovedDocumentFacts(request.formSaathiAccessToken, requestedDocumentId || null),
       loadPendingDocumentFactCount(request.formSaathiAccessToken)
     ]);
 

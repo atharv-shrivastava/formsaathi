@@ -83,3 +83,57 @@ test("rejects a hallucinated value even when the model cites a genuine but unrel
 
   assert.deepEqual(result.facts, []);
 });
+
+
+test("extracts broad government-document fields and ignores feedback noise", () => {
+  const text = [
+    "Nationality: Indian",
+    "Occupation: Teacher",
+    "Village: Rampur",
+    "Tehsil: Sihora",
+    "District: Jabalpur",
+    "Application Number: APP-2048",
+    "Issuing Authority: District Office",
+    "Feedback: Excellent",
+    "Rate your experience: 5"
+  ].join("\\n");
+  const result = validateDocumentExtraction({
+    documentType: "Application",
+    facts: [
+      { key: "nationality", label: "Nationality", value: "Indian", confidence: 0.9, evidence: "Nationality: Indian" },
+      { key: "occupation", label: "Occupation", value: "Teacher", confidence: 0.9, evidence: "Occupation: Teacher" },
+      { key: "village", label: "Village", value: "Rampur", confidence: 0.9, evidence: "Village: Rampur" },
+      { key: "tehsil", label: "Tehsil", value: "Sihora", confidence: 0.9, evidence: "Tehsil: Sihora" },
+      { key: "district", label: "District", value: "Jabalpur", confidence: 0.9, evidence: "District: Jabalpur" },
+      { key: "application_number", label: "Application Number", value: "APP-2048", confidence: 0.9, evidence: "Application Number: APP-2048" },
+      { key: "issuing_authority", label: "Issuing Authority", value: "District Office", confidence: 0.9, evidence: "Issuing Authority: District Office" },
+      { key: "feedback", label: "Feedback", value: "Excellent", confidence: 0.99, evidence: "Feedback: Excellent" },
+      { key: "rating", label: "Rate your experience", value: "5", confidence: 0.99, evidence: "Rate your experience: 5" }
+    ]
+  }, text);
+  assert.deepEqual(result.facts.map((fact) => fact.key), [
+    "nationality", "occupation", "village", "tehsil", "district", "application_number", "issuing_authority"
+  ]);
+});
+
+ 
+test("filters feedback, survey and rating noise across extracted document fields", () => {
+  const text = [
+    "Applicant Name: Alex Demo",
+    "Application Number: APP-2048",
+    "Feedback: Great service",
+    "Rate your experience: 5",
+    "Overall Rating: Excellent"
+  ].join("\n");
+  const result = validateDocumentExtraction({
+    documentType: "Application",
+    facts: [
+      { key: "applicant_name", label: "Applicant Name", value: "Alex Demo", confidence: 0.95, evidence: "Applicant Name: Alex Demo" },
+      { key: "application_number", label: "Application Number", value: "APP-2048", confidence: 0.95, evidence: "Application Number: APP-2048" },
+      { key: "feedback", label: "Feedback", value: "Great service", confidence: 0.99, evidence: "Feedback: Great service" },
+      { key: "experience_rating", label: "Rate your experience", value: "5", confidence: 0.99, evidence: "Rate your experience: 5" },
+      { key: "overall_rating", label: "Overall Rating", value: "Excellent", confidence: 0.99, evidence: "Overall Rating: Excellent" }
+    ]
+  }, text);
+  assert.deepEqual(result.facts.map((fact) => fact.key), ["applicant_name", "application_number"]);
+});
