@@ -284,31 +284,43 @@ function Workspace({ user, onSignOut }: WorkspaceProps) {
   }, [client]);
 
   useEffect(() => {
-    const usernameFromMetadata = typeof user.user_metadata?.username === "string"
-      ? user.user_metadata.username.trim()
-      : "";
-    const accountUsername = usernameFromMetadata || user.email?.split("@")[0]?.trim() || "";
-    if (accountUsername) {
-      void client.from("profiles").upsert(
-        { id: user.id, full_name: accountUsername },
-        { onConflict: "id" }
-      );
-      // Seed applicant_name once from the signed-in account username. Never
-      // overwrite an already reviewed applicant name from a source document.
-      void client.from("profile_facts").upsert({
-        user_id: user.id,
-        fact_key: "applicant_name",
-        fact_label: "Applicant name (account username)",
-        fact_value: accountUsername,
-        source_document_id: null,
-        confidence: 1,
-        verified: true
-      }, { onConflict: "user_id,fact_key", ignoreDuplicates: true });
-    } else {
-      void client.from("profiles").upsert({ id: user.id }, { onConflict: "id", ignoreDuplicates: true });
+    let active = true;
+    async function initializeAccount() {
+      const usernameFromMetadata = typeof user.user_metadata?.username === "string"
+        ? user.user_metadata.username.trim()
+        : "";
+      const accountUsername = usernameFromMetadata || user.email?.split("@")[0]?.trim() || "";
+      if (accountUsername) {
+        const { error: profileError } = await client.from("profiles").upsert(
+          { id: user.id, full_name: accountUsername },
+          { onConflict: "id" }
+        );
+        if (profileError && active) setError(profileError.message);
+
+        // Seed applicant_name once from the signed-in account username. Never
+        // overwrite an already reviewed applicant name from a source document.
+        const { error: seedError } = await client.from("profile_facts").upsert({
+          user_id: user.id,
+          fact_key: "applicant_name",
+          fact_label: "Applicant name (account username)",
+          fact_value: accountUsername,
+          source_document_id: null,
+          confidence: 1,
+          verified: true
+        }, { onConflict: "user_id,fact_key", ignoreDuplicates: true });
+        if (seedError && active) setError(seedError.message);
+      } else {
+        const { error: profileError } = await client.from("profiles").upsert(
+          { id: user.id },
+          { onConflict: "id", ignoreDuplicates: true }
+        );
+        if (profileError && active) setError(profileError.message);
+      }
+      if (active) await refreshData();
     }
-    void refreshData();
-  }, [client, refreshData, user.id, user.email, user.user_metadata]);
+    void initializeAccount();
+    return () => { active = false; };
+  }, [client, refreshData, user.id, user.email, user.user_metadata?.username]);
 
   const pendingFacts = useMemo(() => facts.filter((fact) => fact.review_status === "pending"), [facts]);
   const verifiedFacts = useMemo(() => profileFacts.filter((fact) => fact.verified), [profileFacts]);
