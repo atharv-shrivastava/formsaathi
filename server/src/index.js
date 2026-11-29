@@ -9,7 +9,6 @@ import { buildDocumentExtractionPrompt, mergeDocumentFacts, splitDocumentTextInt
 import { prepareImage } from "./prepare.js";
 import { filterRelevantProfileFacts, retrieveApprovedFactsForFields, sanitizeDetectedFields, validateAiMappings } from "./form-analysis.js";
 import { buildPaperFormFields, validatePaperPlacements } from "./paper-form.js";
-import { isAllowedOrigin } from "./origin-policy.js";
 
 const app = express();
 const port = Number(process.env.PORT || 8787);
@@ -20,13 +19,6 @@ const allowedMimeTypes = new Set([
   "image/png",
   "image/webp"
 ]);
-const allowedOrigins = new Set(
-  (process.env.ALLOWED_ORIGINS || "http://localhost:5173,http://127.0.0.1:5173")
-    .split(",")
-    .map((origin) => origin.trim())
-    .filter(Boolean)
-);
-
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabasePublishableKey = process.env.SUPABASE_PUBLISHABLE_KEY;
 const localDevelopmentBypass = process.env.NODE_ENV !== "production" &&
@@ -51,28 +43,15 @@ app.use((request, response, next) => {
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");
   response.setHeader("Cache-Control", "no-store");
-  const origin = request.get("origin");
-  // Origin is a browser CORS signal, not authentication. Some extension
-  // execution contexts and non-browser clients may omit it. Every /api route
-  // still requires a valid Supabase bearer token in requireAuthenticatedUser.
-  // Reject explicit untrusted origins, but do not reject an absent Origin.
-  if (origin && !isAllowedOrigin(origin, allowedOrigins)) {
-    console.warn("[origin-policy] blocked request", {
-      origin,
-      method: request.method,
-      path: request.path
-    });
-    return response.status(403).json({
-      error: "API requests must come from the Saral Form website or browser extension."
-    });
-  }
   next();
 });
 
+// CORS controls which browser pages may read a response; it is not API
+// authentication and must not reject Chrome extension execution contexts.
+// Every /api route is protected below by requireAuthenticatedUser, which
+// verifies the Supabase bearer token and scopes database access with RLS.
 app.use(cors({
-  origin(origin, callback) {
-    callback(null, Boolean(origin && isAllowedOrigin(origin, allowedOrigins)));
-  },
+  origin: true,
   methods: ["GET", "POST", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
   maxAge: 600
