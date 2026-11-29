@@ -1594,7 +1594,93 @@ export default App;
 
 const extensionPackageUrl = "https://github.com/atharv-shrivastava/formsaathi/releases/download/extension-v0.1.0/Saral-Form-Chrome-Extension.zip";
 
+type ExtensionConnectionState = "checking" | "not-installed" | "not-connected" | "account-mismatch" | "connected" | "unavailable";
+
 function ExtensionPage({ userEmail, verifiedFactCount }: { userEmail: string; verifiedFactCount: number }) {
+  const [connectionState, setConnectionState] = useState<ExtensionConnectionState>("checking");
+  const [connectionAttempt, setConnectionAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    let responseReceived = false;
+    const requestId = "saral-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+
+    function handleExtensionMessage(event: MessageEvent) {
+      if (event.source !== window || event.origin !== window.location.origin) return;
+      const data = event.data as {
+        source?: string;
+        type?: string;
+        requestId?: string;
+        status?: { connected?: boolean; accountMatches?: boolean };
+      } | null;
+      if (
+        data?.source !== "SARAL_FORM_EXTENSION" ||
+        data.type !== "FS_EXTENSION_STATUS_RESPONSE" ||
+        data.requestId !== requestId
+      ) return;
+
+      responseReceived = true;
+      if (!active) return;
+      if (data.status?.connected && data.status.accountMatches) {
+        setConnectionState("connected");
+      } else if (data.status?.connected) {
+        setConnectionState("account-mismatch");
+      } else {
+        setConnectionState("not-connected");
+      }
+    }
+
+    window.addEventListener("message", handleExtensionMessage);
+    window.postMessage({
+      source: "SARAL_FORM_WEB_APP",
+      type: "FS_EXTENSION_STATUS_REQUEST",
+      requestId,
+      userEmail
+    }, window.location.origin);
+
+    const timeout = window.setTimeout(() => {
+      if (active && !responseReceived) setConnectionState("not-installed");
+    }, 1400);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      window.removeEventListener("message", handleExtensionMessage);
+    };
+  }, [userEmail, connectionAttempt]);
+
+  const connectionCopy: Record<ExtensionConnectionState, { title: string; description: string }> = {
+    checking: {
+      title: "Checking browser extension",
+      description: "Checking whether Saral Form is installed and connected to this account."
+    },
+    "not-installed": {
+      title: "Extension not detected",
+      description: "Install the extension, then reload this page so Chrome can activate its connection helper."
+    },
+    "not-connected": {
+      title: "Extension installed, sign-in required",
+      description: "Open Saral Form from the Chrome toolbar and sign in with the same email address used on this website."
+    },
+    "account-mismatch": {
+      title: "A different account is connected",
+      description: "Disconnect the extension account and sign in there with the same account shown below."
+    },
+    connected: {
+      title: "Extension connected to this account",
+      description: "The extension is signed into the same account. Your approved profile values are available for form matching."
+    },
+    unavailable: {
+      title: "Connection status unavailable",
+      description: "Reload this page and check that the extension is enabled in Chrome."
+    }
+  };
+  const connectionTone = connectionState === "connected"
+    ? "is-connected"
+    : connectionState === "not-installed" || connectionState === "account-mismatch"
+      ? "is-warning"
+      : "is-neutral";
+
   return (
     <div className="page-content">
       <section className="surface-card extension-hero">
@@ -1608,26 +1694,48 @@ function ExtensionPage({ userEmail, verifiedFactCount }: { userEmail: string; ve
         </div>
       </section>
 
+      <section className="surface-card extension-connect-card">
+        <p className="eyebrow">Live connection</p>
+        <div className={"extension-connection-status " + connectionTone} role="status" aria-live="polite">
+          <span className="extension-connection-dot" aria-hidden="true" />
+          <div className="extension-connection-copy">
+            <strong>{connectionCopy[connectionState].title}</strong>
+            <p>{connectionCopy[connectionState].description}</p>
+          </div>
+          <button
+            type="button"
+            className="text-button extension-recheck"
+            onClick={() => {
+              if (connectionState === "not-installed") {
+                window.location.reload();
+              } else {
+                setConnectionState("checking");
+                setConnectionAttempt((attempt) => attempt + 1);
+              }
+            }}
+          >
+            {connectionState === "not-installed" ? "Reload page ↻" : "Recheck ↻"}
+          </button>
+        </div>
+        <p className="eyebrow">Your Saral Form account</p>
+        <h3>Use the same account in both places</h3>
+        <p>The website and extension keep separate sign-in sessions for security. Sign in inside the extension with the same email address; this page checks the connection without reading or exposing your password or access token.</p>
+        <div className="extension-account-summary"><div><span>Website account</span><strong>{userEmail}</strong></div><div><span>Reviewed profile fields</span><strong>{verifiedFactCount}</strong></div></div>
+        <p className="inline-note"><span>ⓘ</span> Only approved profile values are available for matching. Row-level security scopes returned data to the signed-in account. The extension never submits a form.</p>
+      </section>
+
       <section className="surface-card extension-steps-card">
-        <div className="section-head"><div><p className="eyebrow">One-time setup</p><h3>Install the development build</h3></div><span className="soft-badge">Chrome / Chromium</span></div>
+        <div className="section-head"><div><p className="eyebrow">One-time setup</p><h3>Install and connect</h3></div><span className="soft-badge">Chrome / Chromium</span></div>
         <ol className="extension-steps">
           <li><strong>Download and extract</strong><span>Download the ZIP above and extract it to a folder on your computer.</span></li>
-          <li><strong>Open Chrome extensions</strong><span>Enter <code>chrome://extensions</code> in the browser address bar.</span></li>
-          <li><strong>Enable Developer mode</strong><span>Turn on Developer mode using the switch near the top-right corner.</span></li>
-          <li><strong>Load the extension</strong><span>Click Load unpacked and select the extracted folder that contains <code>manifest.json</code>.</span></li>
+          <li><strong>Load the extension</strong><span>Open <code>chrome://extensions</code>, enable Developer mode, click Load unpacked and select the extracted folder containing <code>manifest.json</code>.</span></li>
           <li><strong>Open Saral Form</strong><span>Pin the extension if desired, then open its side panel from the Chrome toolbar.</span></li>
+          <li><strong>Sign in to connect</strong><span>Use the same email address and password as this website. Return here and press Recheck to verify the account connection.</span></li>
+          <li><strong>Reload your form tab</strong><span>Reload the government portal after installing the extension, then scan its visible form fields from the side panel.</span></li>
         </ol>
       </section>
 
-      <section className="surface-card extension-connect-card">
-        <p className="eyebrow">Your Saral Form account</p>
-        <h3>Connect using the same account</h3>
-        <p>Sign in inside the extension with the same email address and password you use on this website. The extension keeps its own protected browser-extension session; it does not copy credentials from the website.</p>
-        <div className="extension-account-summary"><div><span>Website account</span><strong>{userEmail}</strong></div><div><span>Reviewed profile fields</span><strong>{verifiedFactCount}</strong></div></div>
-        <p className="inline-note"><span>ⓘ</span> When a form is scanned, the extension requests only verified profile fields that match detected form labels. Database row-level security determines which user's values can be returned.</p>
-      </section>
-
-      <div className="security-callout"><strong>Distribution note:</strong> This is a development ZIP for manual installation. It is not yet published in the Chrome Web Store, so Chrome requires Developer mode and Load unpacked. The extension only fills fields after you approve them; it never submits the form.</div>
+      <div className="security-callout"><strong>Distribution note:</strong> This is a development ZIP for manual installation, not a Chrome Web Store listing. The extension asks for review before filling and never submits the form.</div>
     </div>
   );
 }
