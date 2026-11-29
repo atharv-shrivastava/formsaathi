@@ -76,3 +76,28 @@ test("includes approved document-specific facts in paper-form matching", () => {
   assert.equal(placements.length, 1);
   assert.equal(placements[0].value, "SAMPLE0000");
 });
+
+
+test("allows high-confidence visual matching when OCR cannot identify a label", () => {
+  const visualOnlyField = buildPaperFormFields("नाम __________________")[0];
+  const placements = validatePaperPlacements([
+    { lineIndex: 0, factKey: "applicant_name", x: 120, y: 140, width: 420, height: 38, confidence: 0.91 }
+  ], [visualOnlyField], facts);
+
+  assert.equal(placements.length, 1);
+  assert.equal(placements[0].value, "Aarav Sharma");
+});
+
+test("rejects low-confidence visual-only matches and known semantic mismatches", () => {
+  const visualOnlyField = buildPaperFormFields("नाम __________________")[0];
+  const lowConfidence = validatePaperPlacements([
+    { lineIndex: 0, factKey: "applicant_name", x: 120, y: 140, width: 420, height: 38, confidence: 0.82 }
+  ], [visualOnlyField], facts);
+  assert.equal(lowConfidence.length, 0);
+
+  const fatherField = buildPaperFormFields("Father's Name: __________________")[0];
+  const wrongName = validatePaperPlacements([
+    { lineIndex: 0, factKey: "applicant_name", x: 120, y: 140, width: 420, height: 38, confidence: 0.99 }
+  ], [fatherField], facts);
+  assert.equal(wrongName.length, 0);
+});
