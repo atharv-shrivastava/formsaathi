@@ -244,6 +244,44 @@ export default defineContentScript({
   runAt: "document_idle",
   allFrames: true,
   main() {
+    const saralAppOrigins = new Set([
+      "https://formsaathi-web.vercel.app",
+      "http://localhost:5173",
+      "http://127.0.0.1:5173"
+    ]);
+
+    // The website can ask whether the extension is installed and connected.
+    // Only a non-sensitive status is returned; no token or password crosses
+    // the page/content-script boundary.
+    window.addEventListener("message", (event: MessageEvent) => {
+      if (event.source !== window || !saralAppOrigins.has(event.origin)) return;
+      const payload = event.data as {
+        source?: string;
+        type?: string;
+        requestId?: string;
+        userEmail?: string;
+      } | null;
+      if (
+        payload?.source !== "SARAL_FORM_WEB_APP" ||
+        payload.type !== "FS_EXTENSION_STATUS_REQUEST" ||
+        typeof payload.requestId !== "string" ||
+        payload.requestId.length > 120
+      ) return;
+
+      chrome.runtime.sendMessage({
+        type: "FS_GET_CONNECTION_STATUS",
+        userEmail: typeof payload.userEmail === "string" ? payload.userEmail : ""
+      }, (status) => {
+        const runtimeError = chrome.runtime.lastError;
+        window.postMessage({
+          source: "SARAL_FORM_EXTENSION",
+          type: "FS_EXTENSION_STATUS_RESPONSE",
+          requestId: payload.requestId,
+          status: runtimeError ? { connected: false, accountMatches: false } : status
+        }, event.origin);
+      });
+    });
+
     chrome.runtime.onMessage.addListener((message: Message, _sender, sendResponse) => {
       if (message.type === "FS_SCAN") {
         // Let client-rendered forms and delayed portal widgets finish mounting.
