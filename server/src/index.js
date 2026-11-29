@@ -8,7 +8,7 @@ import { processDocument } from "./ocr.js";
 import { buildDocumentExtractionPrompt, mergeDocumentFacts, splitDocumentTextIntoChunks, validateDocumentExtraction } from "./document-extraction.js";
 import { prepareImage } from "./prepare.js";
 import { filterRelevantProfileFacts, retrieveApprovedFactsForFields, sanitizeDetectedFields, validateAiMappings } from "./form-analysis.js";
-import { buildPaperFormFields, validatePaperPlacements } from "./paper-form.js";
+import { buildPaperFormFields, combinePaperFormFacts, validatePaperPlacements } from "./paper-form.js";
 import { isAllowedOrigin } from "./origin-policy.js";
 
 const app = express();
@@ -622,9 +622,13 @@ app.post(
 
     ocrBusy = true;
     try {
-      const verifiedFacts = await loadVerifiedProfileFacts(request.formSaathiAccessToken);
+      const [generalFacts, documentFacts] = await Promise.all([
+        loadVerifiedProfileFacts(request.formSaathiAccessToken),
+        loadApprovedDocumentFacts(request.formSaathiAccessToken)
+      ]);
+      const verifiedFacts = combinePaperFormFacts(generalFacts, documentFacts);
       if (verifiedFacts.length === 0) {
-        return response.status(422).json({ error: "Your reviewed profile is empty. Approve some profile values before filling a paper form." });
+        return response.status(422).json({ error: "No approved profile or document-specific values are available. Review and approve information in your profile first." });
       }
 
       // OCR is used to identify printed labels. The original image is kept in memory only.
@@ -661,9 +665,12 @@ app.post(
         "lineIndex must be the index of the corresponding OCR line. Confidence must be at least 0.72.",
         'Return JSON: {"placements":[{"lineIndex":0,"factKey":"applicant_name","x":100,"y":150,"width":300,"height":30,"confidence":0.95}]}.',
         "OCR lines: " + JSON.stringify(ocrFields.map((field) => ({ lineIndex: Number(field.id), text: field.label }))),
-        "Verified profile facts: " + JSON.stringify(relevantFacts.map((fact) => ({
+        "Approved profile and document-specific facts: " + JSON.stringify(relevantFacts.map((fact) => ({
           fact_key: fact.fact_key,
-          fact_value: fact.fact_value
+          fact_label: fact.fact_label || String(fact.fact_key || "").replace(/_/g, " "),
+          fact_value: fact.fact_value,
+          source_type: fact.sourceType || "general",
+          source_name: fact.sourceName || null
         })))
       ].join("\n");
 
