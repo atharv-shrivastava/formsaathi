@@ -462,3 +462,57 @@ code { padding: 2px 5px; border-radius: 5px; background: #f0f3f8; color: #3c5279
   .candidate-document-group .candidate-main{flex:1 1 calc(100% - 70px)}
   .candidate-document-group .candidate-actions{width:100%;display:flex;justify-content:flex-start;flex-wrap:wrap;align-items:center}
 }
+
+
+/* Live website-to-extension connection indicator */
+.extension-connection-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  margin: 12px 0 22px;
+  border: 1px solid var(--border, rgba(120, 130, 150, 0.22));
+  border-radius: 14px;
+  background: var(--surface-subtle, rgba(120, 130, 150, 0.06));
+}
+.extension-connection-dot {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 9px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: #9aa3af;
+}
+.extension-connection-status.is-connected .extension-connection-dot {
+  background: #16865b;
+  box-shadow: 0 0 0 4px rgba(22, 134, 91, 0.12);
+}
+.extension-connection-status.is-warning .extension-connection-dot {
+  background: #c58a24;
+}
+.extension-connection-copy {
+  flex: 1;
+  min-width: 0;
+}
+.extension-connection-copy strong {
+  display: block;
+  font-size: 0.92rem;
+}
+.extension-connection-copy p {
+  margin: 4px 0 0;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  opacity: 0.78;
+}
+.extension-recheck {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+@media (max-width: 620px) {
+  .extension-connection-status {
+    flex-wrap: wrap;
+  }
+  .extension-recheck {
+    margin-left: 21px;
+  }
+}
