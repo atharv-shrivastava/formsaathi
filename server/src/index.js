@@ -52,15 +52,18 @@ app.use((request, response, next) => {
   response.setHeader("Referrer-Policy", "no-referrer");
   response.setHeader("Cache-Control", "no-store");
   const origin = request.get("origin");
-  const isApiRequest = request.path.startsWith("/api/");
-  // This is a browser-origin allowlist, not authentication: native clients can
-  // forge Origin. Every /api route still verifies the Supabase bearer token.
-  // Reject originless API calls while keeping /health usable by uptime probes.
-  if ((isApiRequest && !isAllowedOrigin(origin, allowedOrigins)) || (origin && !isAllowedOrigin(origin, allowedOrigins))) {
+  // Origin is a browser CORS signal, not authentication. Some extension
+  // execution contexts and non-browser clients may omit it. Every /api route
+  // still requires a valid Supabase bearer token in requireAuthenticatedUser.
+  // Reject explicit untrusted origins, but do not reject an absent Origin.
+  if (origin && !isAllowedOrigin(origin, allowedOrigins)) {
+    console.warn("[origin-policy] blocked request", {
+      origin,
+      method: request.method,
+      path: request.path
+    });
     return response.status(403).json({
-      error: isApiRequest
-        ? "API requests must come from the Saral Form website or browser extension."
-        : "This website is not allowed to use the Saral Form API."
+      error: "API requests must come from the Saral Form website or browser extension."
     });
   }
   next();
