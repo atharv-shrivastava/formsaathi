@@ -1,5 +1,34 @@
 import { retrieveProfileFactsForFields, validateAiMappings } from "./form-analysis.js";
 
+const generalProfileFactKeys = new Set([
+  "applicant_name", "full_name", "first_name", "middle_name", "last_name",
+  "father_name", "mother_name", "guardian_name", "date_of_birth",
+  "email", "email_address", "phone", "phone_number", "mobile_number",
+  "address", "permanent_address", "correspondence_address", "city", "state",
+  "pincode", "postal_code", "nationality", "religion", "caste",
+  "annual_income", "family_income", "bank_account_number", "ifsc_code", "gender", "district"
+]);
+
+export function combinePaperFormFacts(generalFacts, documentFacts) {
+  const combined = [];
+  const seenIds = new Set();
+
+  for (const [sourceType, group] of [
+    ["general", Array.isArray(generalFacts) ? generalFacts : []],
+    ["document", (Array.isArray(documentFacts) ? documentFacts : [])
+      .filter((fact) => !generalProfileFactKeys.has(String(fact?.fact_key || "")))]
+  ]) {
+    for (const fact of group) {
+      const id = String(fact?.id || "");
+      if (!id || seenIds.has(id) || !String(fact?.fact_key || "").trim() ||
+          !String(fact?.fact_value || "").trim()) continue;
+      seenIds.add(id);
+      combined.push({ ...fact, sourceType });
+    }
+  }
+  return combined;
+}
+
 export function buildPaperFormFields(ocrText) {
   const lines = String(ocrText || "")
     .split(/\r?\n/)
