@@ -31,24 +31,68 @@ function getLabel(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEl
       .filter(Boolean).join(" ");
     if (text) return text;
   }
-  if (element.placeholder) return element.placeholder.trim();
+  if ((element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && element.placeholder) {
+    return element.placeholder.trim();
+  }
+  const autocomplete = element.getAttribute("autocomplete");
+  if (autocomplete && autocomplete !== "off") return autocomplete.replace(/[_-]/g, " ");
+  const title = element.getAttribute("title");
+  if (title) return title.trim();
+  const dataLabel = element.getAttribute("data-label") || element.getAttribute("data-testid");
+  if (dataLabel) return dataLabel.replace(/[_-]/g, " ");
   if (element.name) return element.name.replace(/[_-]/g, " ");
   if (element.id) return element.id.replace(/[_-]/g, " ");
   const parentText = element.parentElement?.innerText?.trim().replace(/\s+/g, " ") || "";
   return parentText.slice(0, 100) || "Unlabelled field";
 }
 
+const nonDataFieldPattern = /\b(feedback|comments?|suggestions?|reviews?|complaints?|testimonials?|bug reports?|report a problem|how can we improve|tell us what you think|share your thoughts|rate your experience|overall rating|satisfaction survey|website rating)\b/i;
+
+function isNoiseField(element: HTMLElement): boolean {
+  const semanticLabel = element instanceof HTMLInputElement ||
+    element instanceof HTMLTextAreaElement ||
+    element instanceof HTMLSelectElement
+      ? getLabel(element)
+      : "";
+  const context = [
+    semanticLabel,
+    element.getAttribute("name"),
+    element.id,
+    element.getAttribute("placeholder"),
+    element.getAttribute("aria-label"),
+    element.getAttribute("aria-describedby"),
+    element.getAttribute("title")
+  ].filter(Boolean).join(" ");
+  return nonDataFieldPattern.test(context);
+}
+
+function collectOpenShadowElements(root: Document | ShadowRoot): HTMLElement[] {
+  const found = Array.from(root.querySelectorAll<HTMLElement>("input, textarea, select, [contenteditable='true'], [role='textbox']"));
+  for (const host of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+    if (host.shadowRoot) found.push(...collectOpenShadowElements(host.shadowRoot));
+  }
+  return found;
+}
+
 function scanPage(): ScanResult {
-  const selector = "input:not([type='hidden']):not([type='submit']):not([type='button']):not([type='reset']), textarea, select";
-  const elements = Array.from(document.querySelectorAll<HTMLElement>(selector))
-    .filter((element) => isVisible(element));
+  const elements = collectOpenShadowElements(document)
+    .filter((element) => {
+      if (!isVisible(element)) return false;
+      if ("disabled" in element && element.disabled) return false;
+      if ("readOnly" in element && element.readOnly) return false;
+      if (element instanceof HTMLInputElement && ["hidden", "password", "checkbox", "radio", "submit", "button", "reset", "image", "file"].includes(element.type)) return false;
+      if (isNoiseField(element)) return false;
+      if (element.getAttribute("role") === "textbox" && !element.isContentEditable) return false;
+      if (element.getAttribute("aria-hidden") === "true") return false;
+      return true;
+    });
 
   const fields: PortalField[] = elements.map((element, index) => {
     const control = element as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
     const existing = element.getAttribute(KEY_ATTRIBUTE);
     const id = existing || ("fs-" + index + "-" + Math.random().toString(36).slice(2, 8));
     element.setAttribute(KEY_ATTRIBUTE, id);
-    const inputType = control instanceof HTMLInputElement ? control.type : element.tagName.toLowerCase();
+    const inputType = control instanceof HTMLInputElement ? control.type : element.isContentEditable ? "contenteditable" : element.tagName.toLowerCase();
     const options = control instanceof HTMLSelectElement
       ? Array.from(control.options).map((option) => option.text.trim()).filter(Boolean).slice(0, 30)
       : undefined;
@@ -61,12 +105,26 @@ function scanPage(): ScanResult {
       required: control.required || element.getAttribute("aria-required") === "true",
       placeholder: control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement ? control.placeholder : "",
       name: control.name || "",
+      autoComplete: control instanceof HTMLInputElement ? control.autocomplete : "",
       options,
-      isFile: inputType === "file"
+      isFile: inputType === "file",
+      isContentEditable: element.isContentEditable
     };
   });
 
   return { title: document.title, url: location.href, fields };
+}
+
+function findKeyedElement(fieldId: string, root: Document | ShadowRoot = document): HTMLElement | null {
+  const direct = root.querySelector<HTMLElement>("[data-formsaathi-key=\"" + CSS.escape(fieldId) + "\"]");
+  if (direct) return direct;
+  for (const host of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+    if (host.shadowRoot) {
+      const nested = findKeyedElement(fieldId, host.shadowRoot);
+      if (nested) return nested;
+    }
+  }
+  return null;
 }
 
 function getOverlay(): ShadowRoot {
@@ -90,7 +148,7 @@ function clearHighlight(): void {
 }
 
 function highlightField(fieldId: string, label: string): boolean {
-  const element = document.querySelector<HTMLElement>("[" + KEY_ATTRIBUTE + "=\"" + CSS.escape(fieldId) + "\"]");
+  const element = findKeyedElement(fieldId);
   if (!element || !isVisible(element)) return false;
   clearHighlight();
   highlightedElement = element;
@@ -148,7 +206,7 @@ function highlightField(fieldId: string, label: string): boolean {
 }
 
 function fillField(fieldId: string, value: string): { ok: boolean; message: string } {
-  const element = document.querySelector<HTMLElement>("[" + KEY_ATTRIBUTE + "=\"" + CSS.escape(fieldId) + "\"]");
+  const element = findKeyedElement(fieldId);
   if (!element || !isVisible(element)) return { ok: false, message: "The field is no longer available. Scan the page again." };
   if (element instanceof HTMLInputElement) {
     if (["file", "password", "hidden", "submit", "button", "reset", "checkbox", "radio", "image"].includes(element.type) || element.disabled || element.readOnly) {
@@ -169,22 +227,78 @@ function fillField(fieldId: string, value: string): { ok: boolean; message: stri
     if (!match) return { ok: false, message: "No exact dropdown option matched. Select it manually." };
     const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
     setter?.call(element, match.value);
+  } else if (element.isContentEditable) {
+    if (element.getAttribute("aria-readonly") === "true") return { ok: false, message: "This field cannot be edited." };
+    element.textContent = value;
   } else {
     return { ok: false, message: "This control is not supported for autofill." };
   }
   element.dispatchEvent(new Event("input", { bubbles: true }));
   element.dispatchEvent(new Event("change", { bubbles: true }));
+  element.dispatchEvent(new Event("blur", { bubbles: true }));
   return { ok: true, message: "Value entered. Review it on the portal before continuing." };
 }
 
 export default defineContentScript({
   matches: ["http://*/*", "https://*/*", "file:///*"],
   runAt: "document_idle",
+  allFrames: true,
   main() {
+    const saralAppOrigins = new Set([
+      "https://formsaathi-web.vercel.app",
+      "http://localhost:5173",
+      "http://127.0.0.1:5173"
+    ]);
+
+    // The website can ask whether the extension is installed and connected.
+    // Only a non-sensitive status is returned; no token or password crosses
+    // the page/content-script boundary.
+    window.addEventListener("message", (event: MessageEvent) => {
+      if (event.source !== window || !saralAppOrigins.has(event.origin)) return;
+      const payload = event.data as {
+        source?: string;
+        type?: string;
+        requestId?: string;
+        userEmail?: string;
+      } | null;
+      if (
+        payload?.source !== "SARAL_FORM_WEB_APP" ||
+        payload.type !== "FS_EXTENSION_STATUS_REQUEST" ||
+        typeof payload.requestId !== "string" ||
+        payload.requestId.length > 120
+      ) return;
+
+      chrome.runtime.sendMessage({
+        type: "FS_GET_CONNECTION_STATUS",
+        userEmail: typeof payload.userEmail === "string" ? payload.userEmail : ""
+      }, (status) => {
+        const runtimeError = chrome.runtime.lastError;
+        window.postMessage({
+          source: "SARAL_FORM_EXTENSION",
+          type: "FS_EXTENSION_STATUS_RESPONSE",
+          requestId: payload.requestId,
+          status: runtimeError ? { connected: false, accountMatches: false } : status
+        }, event.origin);
+      });
+    });
+
     chrome.runtime.onMessage.addListener((message: Message, _sender, sendResponse) => {
       if (message.type === "FS_SCAN") {
-        sendResponse({ ok: true, result: scanPage() });
-        return false;
+        // Let client-rendered forms and delayed portal widgets finish mounting.
+        void (async () => {
+          try {
+            let result = scanPage();
+            // Modern portals often mount their form after hydration or an API call.
+            for (let attempt = 0; attempt < 5 && result.fields.length === 0; attempt += 1) {
+              await new Promise((resolve) => window.setTimeout(resolve, 250));
+              result = scanPage();
+            }
+            sendResponse({ ok: true, result });
+          } catch (error) {
+            sendResponse({ ok: false, error: error instanceof Error ? error.message : "Could not scan this frame." });
+          }
+        })();
+        return true;
       }
       if (message.type === "FS_HIGHLIGHT") {
         sendResponse({ ok: highlightField(message.fieldId, message.label) });
