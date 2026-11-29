@@ -294,6 +294,22 @@ function Workspace({ user, onSignOut }: WorkspaceProps) {
 
   const pendingFacts = useMemo(() => facts.filter((fact) => fact.review_status === "pending"), [facts]);
   const verifiedFacts = useMemo(() => profileFacts.filter((fact) => fact.verified), [profileFacts]);
+  const paperFormFacts = useMemo<ProfileFact[]>(() => {
+    const documentSpecificFacts = facts
+      .filter((fact) => fact.review_status === "approved" && !belongsInGeneralProfile(fact.fact_key))
+      .map((fact) => ({
+        id: fact.id,
+        user_id: fact.user_id,
+        fact_key: fact.fact_key,
+        fact_label: fact.fact_label,
+        fact_value: fact.fact_value,
+        source_document_id: fact.document_id,
+        confidence: fact.confidence,
+        verified: true,
+        updated_at: fact.created_at
+      }));
+    return [...verifiedFacts, ...documentSpecificFacts];
+  }, [facts, verifiedFacts]);
   const displayName = user.user_metadata?.full_name || user.email?.split("@")[0] || "there";
   const pageInfo = pageTitles[page];
 
@@ -801,7 +817,7 @@ function Workspace({ user, onSignOut }: WorkspaceProps) {
                 />
               )}
               {page === "paper-scan" && (
-                <PaperFormPage verifiedFacts={verifiedFacts} />
+                <PaperFormPage verifiedFacts={paperFormFacts} />
               )}
               {page === "applications" && (
                 <ApplicationsPage
@@ -1241,6 +1257,10 @@ function PaperFormPage({ verifiedFacts }: { verifiedFacts: ProfileFact[] }) {
   const [renderingPreview, setRenderingPreview] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraBusy, setCameraBusy] = useState(false);
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
 
   const previewUrls = useRef<string[]>([]);
   const renderedPreviewRef = useRef<string>("");
@@ -1267,9 +1287,24 @@ function PaperFormPage({ verifiedFacts }: { verifiedFacts: ProfileFact[] }) {
   }
 
   useEffect(() => () => {
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+    if (cameraVideoRef.current) cameraVideoRef.current.srcObject = null;
     previewUrls.current.forEach((url) => URL.revokeObjectURL(url));
     previewUrls.current = [];
   }, []);
+
+  useEffect(() => {
+    if (!cameraOpen || !cameraStreamRef.current || !cameraVideoRef.current) return;
+    const video = cameraVideoRef.current;
+    video.srcObject = cameraStreamRef.current;
+    void video.play().catch(() => {
+      setError("The camera preview could not start. Close the camera and check your browser's camera permission.");
+    });
+    return () => {
+      video.srcObject = null;
+    };
+  }, [cameraOpen]);
 
   useEffect(() => {
     let active = true;
@@ -1300,7 +1335,89 @@ function PaperFormPage({ verifiedFacts }: { verifiedFacts: ProfileFact[] }) {
     return () => { active = false; };
   }, [baseImageUrl, placements]);
 
+  function stopCamera() {
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+    setCameraOpen(false);
+  }
+
+  async function openCamera() {
+    setError("");
+    setMessage("");
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setError("Live camera access requires the secure HTTPS version of Saral Form (or localhost). Open the site in Chrome and allow camera access.");
+      return;
+    }
+
+    setCameraBusy(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 }
+        }
+      });
+      cameraStreamRef.current = stream;
+      setCameraOpen(true);
+      setMessage("Camera ready. Keep the entire form inside the frame, then capture the photo.");
+    } catch (reason) {
+      const cameraError = reason instanceof DOMException ? reason.name : "";
+      if (cameraError === "NotAllowedError" || cameraError === "SecurityError") {
+        setError("Camera permission was denied. Allow camera access for Saral Form in your browser settings, then try again.");
+      } else if (cameraError === "NotFoundError" || cameraError === "DevicesNotFoundError") {
+        setError("No camera was found on this device. Choose a photo from your gallery instead.");
+      } else if (cameraError === "NotReadableError" || cameraError === "TrackStartError") {
+        setError("The camera is already being used by another app. Close that app and retry.");
+      } else {
+        setError(messageFor(reason));
+      }
+    } finally {
+      setCameraBusy(false);
+    }
+  }
+
+  async function captureCameraPhoto() {
+    const video = cameraVideoRef.current;
+    if (!video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
+      setError("The camera is still starting. Wait for the live preview, then capture the form.");
+      return;
+    }
+
+    setCameraBusy(true);
+    try {
+      const maxDimension = 3200;
+      const scale = Math.min(1, maxDimension / Math.max(video.videoWidth, video.videoHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Your browser could not capture the camera frame.");
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      const photoBlob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error("Your browser could not encode the camera photo."));
+        }, "image/jpeg", 0.94);
+      });
+      const photoFile = new File(
+        [photoBlob],
+        "formsaathi-paper-form-" + Date.now() + ".jpg",
+        { type: "image/jpeg", lastModified: Date.now() }
+      );
+      stopCamera();
+      acceptImage(photoFile);
+    } catch (reason) {
+      setError(messageFor(reason));
+    } finally {
+      setCameraBusy(false);
+    }
+  }
+
   function resetScan() {
+    stopCamera();
     clearGeneratedImages();
     if (originalUrl) releaseUrl(originalUrl);
     setOriginalUrl("");
@@ -1314,11 +1431,8 @@ function PaperFormPage({ verifiedFacts }: { verifiedFacts: ProfileFact[] }) {
     setMessage("");
   }
 
-  function chooseImage(event: ChangeEvent<HTMLInputElement>) {
-    const nextFile = event.target.files?.[0] || null;
-    event.target.value = "";
+  function acceptImage(nextFile: File | null) {
     if (!nextFile) return;
-
     resetScan();
     if (!["image/jpeg", "image/png", "image/webp"].includes(nextFile.type)) {
       setError("Choose a JPG, PNG or WebP photo. HEIC conversion is not enabled in this prototype.");
@@ -1331,6 +1445,13 @@ function PaperFormPage({ verifiedFacts }: { verifiedFacts: ProfileFact[] }) {
 
     setFile(nextFile);
     setOriginalUrl(createTrackedUrl(nextFile));
+    setMessage("Photo added. Review the image, confirm consent and scan the form.");
+  }
+
+  function chooseImage(event: ChangeEvent<HTMLInputElement>) {
+    const nextFile = event.currentTarget.files?.[0] || null;
+    event.currentTarget.value = "";
+    acceptImage(nextFile);
   }
 
   async function scanAndFill() {
@@ -1486,15 +1607,29 @@ function PaperFormPage({ verifiedFacts }: { verifiedFacts: ProfileFact[] }) {
         <section className="surface-card paper-upload-card">
           <div className="section-head"><div><p className="eyebrow">Step 1 · Add your form</p><h3>Take a photo or choose an image</h3></div><span className="soft-badge">JPG · PNG · WebP</span></div>
           <div className="paper-action-row">
-            <label className="button primary paper-choice">
-              <span>▣ Open camera</span>
-              <input type="file" accept="image/*" capture="environment" onChange={chooseImage} />
-            </label>
+            <button type="button" className="button primary paper-choice" onClick={() => void openCamera()} disabled={cameraBusy || busy}>
+              <span>{cameraBusy && !cameraOpen ? "Opening camera…" : "▣ Open camera"}</span>
+            </button>
             <label className="button paper-gallery paper-choice">
               <span>▤ Choose from gallery</span>
               <input type="file" accept="image/jpeg,image/png,image/webp" onChange={chooseImage} />
             </label>
           </div>
+          {cameraOpen && (
+            <section className="paper-camera-panel" role="dialog" aria-modal="true" aria-label="Take a photo of your paper form">
+              <div className="paper-camera-head">
+                <div><p className="eyebrow">Live camera</p><strong>Position the full form inside the frame</strong></div>
+                <button type="button" className="button paper-gallery" onClick={stopCamera} disabled={cameraBusy}>Close</button>
+              </div>
+              <video ref={cameraVideoRef} className="paper-camera-video" autoPlay playsInline muted />
+              <div className="paper-camera-controls">
+                <button type="button" className="button paper-gallery" onClick={stopCamera} disabled={cameraBusy}>Cancel</button>
+                <button type="button" className="button primary" onClick={() => void captureCameraPhoto()} disabled={cameraBusy}>
+                  {cameraBusy ? "Capturing…" : "Capture photo"}
+                </button>
+              </div>
+            </section>
+          )}
           <p className="paper-guidance">Keep the entire page inside the frame. Photograph it from directly above, in good light, without shadows or blur.</p>
           {originalUrl && (
             <div className="paper-preview-block">
@@ -1504,7 +1639,7 @@ function PaperFormPage({ verifiedFacts }: { verifiedFacts: ProfileFact[] }) {
           )}
           <label className="paper-consent">
             <input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
-            <span>I agree to send this photo and relevant approved profile values to Google Gemini through Saral Form for form analysis. The processing route uses OCR and Gemini vision; it does not save the photo to my document vault.</span>
+            <span>I agree to send this photo and my approved profile and document-specific values to Google Gemini through Saral Form to match visible form fields. Original source documents are not sent or saved to my document vault.</span>
           </label>
           <button className="button primary paper-scan-button" disabled={!file || !consent || busy || verifiedFacts.length === 0} onClick={() => void scanAndFill()}>
             {busy ? "Scanning and locating writing areas…" : "Scan this paper form →"}
@@ -1607,7 +1742,7 @@ function PrivacyPage({ userEmail, documentCount, factCount, onClear, busy }: {
         <section className="surface-card privacy-card"><div className="privacy-card-icon">▣</div><h3>Private document storage</h3><p>Files are stored in a non-public Supabase Storage bucket. Row-level security policies restrict access to the authenticated owner.</p><span className="privacy-status">Configured in database migration</span></section>
         <section className="surface-card privacy-card"><div className="privacy-card-icon">⌁</div><h3>On-demand OCR</h3><p>Uploading a document does not automatically run OCR. When you choose Run OCR, that file is sent over HTTPS to our hosted OCR processor for in-memory processing. Candidate values need your approval.</p><span className="privacy-status">User initiated</span></section>
         <section className="surface-card privacy-card"><div className="privacy-card-icon">◈</div><h3>Limited profile data</h3><p>The extension and paper-form scanner use only approved profile facts relevant to the current task, not the entire document vault.</p><span className="privacy-status">Reviewed profile facts only</span></section>
-        <section className="surface-card privacy-card"><div className="privacy-card-icon">▧</div><h3>Paper-form photo scan</h3><p>The selected photo is sent to the Saral Form backend and Google Gemini after your consent. The processing route does not save the photo to your document vault.</p><span className="privacy-status">User initiated · in-memory API processing</span></section>
+        <section className="surface-card privacy-card"><div className="privacy-card-icon">▧</div><h3>Paper-form photo scan</h3><p>The selected photo and approved profile/document-specific values are sent to the Saral Form backend and Google Gemini after your consent. Original source documents are not sent, and the photo is not saved to your document vault.</p><span className="privacy-status">User initiated · in-memory API processing</span></section>
         <section className="surface-card privacy-card"><div className="privacy-card-icon">↺</div><h3>Delete your data</h3><p>Remove uploaded files, extracted candidates, reviewed profile values and application tracker entries while keeping your login account.</p><span className="privacy-status">{documentCount} documents · {factCount} reviewed fields</span></section>
       </div>
       <section className="surface-card data-controls"><div><p className="eyebrow">Account data</p><h3>{userEmail}</h3><p>Clear your Saral Form content from the active database and private storage. This does not delete your Supabase login account or copies retained in backups according to your provider's retention settings.</p></div><button className="button danger-button" onClick={onClear} disabled={busy}>{busy ? "Clearing…" : "Delete my Saral Form data"}</button></section>

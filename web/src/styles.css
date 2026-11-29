@@ -462,3 +462,19 @@ code { padding: 2px 5px; border-radius: 5px; background: #f0f3f8; color: #3c5279
   .candidate-document-group .candidate-main{flex:1 1 calc(100% - 70px)}
   .candidate-document-group .candidate-actions{width:100%;display:flex;justify-content:flex-start;flex-wrap:wrap;align-items:center}
 }
+
+
+/* Live camera capture for paper-form scanning. */
+.paper-camera-panel{display:grid;gap:13px;padding:15px;border:1px solid #dbe4f0;border-radius:13px;background:#f8faff}
+.paper-camera-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.paper-camera-head .eyebrow{margin:0 0 3px}
+.paper-camera-head strong{color:#26344c;font-size:12px}
+.paper-camera-video{display:block;width:100%;max-height:min(70vh,760px);min-height:220px;object-fit:contain;border-radius:10px;background:#101828}
+.paper-camera-controls{display:flex;justify-content:flex-end;gap:9px}
+.paper-camera-controls button{min-width:130px}
+@media(max-width:680px){
+  .paper-camera-panel{padding:11px}
+  .paper-camera-head{align-items:flex-start}
+  .paper-camera-controls{display:grid;grid-template-columns:1fr 1fr}
+  .paper-camera-controls button{width:100%;min-width:0}
+}

@@ -88,7 +88,7 @@ function factSearchText(fact) {
   ].filter(Boolean).join(" "));
 }
 
-function semanticKind(value) {
+export function semanticKind(value) {
   const text = normalize(value);
   if (!text) return null;
   for (const [kind, pattern] of semanticPatterns) {

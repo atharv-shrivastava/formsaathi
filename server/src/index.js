@@ -8,7 +8,7 @@ import { processDocument } from "./ocr.js";
 import { buildDocumentExtractionPrompt, mergeDocumentFacts, splitDocumentTextIntoChunks, validateDocumentExtraction } from "./document-extraction.js";
 import { prepareImage } from "./prepare.js";
 import { filterRelevantProfileFacts, retrieveApprovedFactsForFields, sanitizeDetectedFields, validateAiMappings } from "./form-analysis.js";
-import { buildPaperFormFields, validatePaperPlacements } from "./paper-form.js";
+import { buildPaperFormFields, combinePaperFormFacts, validatePaperPlacements } from "./paper-form.js";
 import { isAllowedOrigin } from "./origin-policy.js";
 
 const app = express();
@@ -622,9 +622,13 @@ app.post(
 
     ocrBusy = true;
     try {
-      const verifiedFacts = await loadVerifiedProfileFacts(request.formSaathiAccessToken);
+      const [generalFacts, documentFacts] = await Promise.all([
+        loadVerifiedProfileFacts(request.formSaathiAccessToken),
+        loadApprovedDocumentFacts(request.formSaathiAccessToken)
+      ]);
+      const verifiedFacts = combinePaperFormFacts(generalFacts, documentFacts);
       if (verifiedFacts.length === 0) {
-        return response.status(422).json({ error: "Your reviewed profile is empty. Approve some profile values before filling a paper form." });
+        return response.status(422).json({ error: "No approved profile or document-specific values are available. Review and approve information in your profile first." });
       }
 
       // OCR is used to identify printed labels. The original image is kept in memory only.
@@ -634,9 +638,11 @@ app.post(
         return response.status(422).json({ error: "Could not read any form labels. Retake the photo with the entire page in focus." });
       }
       const relevantFacts = filterRelevantProfileFacts(ocrFields, verifiedFacts);
-      if (relevantFacts.length === 0) {
-        return response.status(422).json({ error: "No reviewed profile values matched the labels in this photo. Check the form labels and your information profile." });
-      }
+      const relevantFactIds = new Set(relevantFacts.map((fact) => String(fact.id)));
+      const factsForVision = [
+        ...relevantFacts,
+        ...verifiedFacts.filter((fact) => !relevantFactIds.has(String(fact.id)))
+      ].slice(0, 200);
 
       const orientedImage = await sharp(request.file.buffer, { limitInputPixels: 20_000_000 })
         .rotate()
@@ -650,20 +656,24 @@ app.post(
       const visionModel = process.env.GEMINI_VISION_MODEL || getGeminiModel();
       const prompt = [
         "You are FormSaathi, a careful paper government-form placement assistant.",
-        "Inspect the provided photo and the OCR line list.",
-        "For each verified profile fact, locate a clearly empty writable line or box that belongs to that exact label.",
+        "Inspect the provided photo and OCR line list together. OCR may be noisy, incomplete, or unable to read labels printed in another language.",
+        "Use the actual photo to read each printed label. Match a value only when the label and its empty writable area are clearly identifiable.",
+        "For each approved fact, locate a clearly empty writable line or box that belongs to that exact label.",
         "Never place text over printed text, existing handwriting, check marks, stamps, signatures, photographs, barcodes or already-filled values.",
         "Do not guess where a value belongs. Omit any field if the label or blank area is unclear.",
         "Match applicant name only to the applicant/candidate/student field, not father, mother or guardian fields.",
         "Use only the supplied factKey values. Never invent, alter, translate, shorten or reformat a stored value.",
         "Each rectangle must tightly cover only the blank writable area, not the printed label.",
         "Coordinates x,y,width,height are normalized from 0 to 1000 relative to the full displayed image after EXIF rotation, with origin at top-left.",
-        "lineIndex must be the index of the corresponding OCR line. Confidence must be at least 0.72.",
+        "lineIndex must be the index of the corresponding OCR line. For a clearly readable photo label that OCR could not semantically identify, confidence must be at least 0.85; all other placements require at least 0.72.",
         'Return JSON: {"placements":[{"lineIndex":0,"factKey":"applicant_name","x":100,"y":150,"width":300,"height":30,"confidence":0.95}]}.',
         "OCR lines: " + JSON.stringify(ocrFields.map((field) => ({ lineIndex: Number(field.id), text: field.label }))),
-        "Verified profile facts: " + JSON.stringify(relevantFacts.map((fact) => ({
+        "Approved profile and document-specific facts: " + JSON.stringify(factsForVision.map((fact) => ({
           fact_key: fact.fact_key,
-          fact_value: fact.fact_value
+          fact_label: fact.fact_label || String(fact.fact_key || "").replace(/_/g, " "),
+          fact_value: fact.fact_value,
+          source_type: fact.sourceType || "general",
+          source_name: fact.sourceName || null
         })))
       ].join("\n");
 
@@ -707,7 +717,7 @@ app.post(
         maxOutputTokens: 4096
       });
 
-      const placements = validatePaperPlacements(parsed.placements, ocrFields, relevantFacts);
+      const placements = validatePaperPlacements(parsed.placements, ocrFields, verifiedFacts);
       if (placements.length === 0) {
         return response.status(422).json({
           error: "FormSaathi could not confidently locate safe blank spaces for your profile values. Try a sharper, straight-on photo or fill the paper form manually."
