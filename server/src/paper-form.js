@@ -1,4 +1,4 @@
-import { retrieveProfileFactsForFields, validateAiMappings } from "./form-analysis.js";
+import { retrieveProfileFactsForFields, semanticKind, validateAiMappings } from "./form-analysis.js";
 
 const generalProfileFactKeys = new Set([
   "applicant_name", "full_name", "first_name", "middle_name", "last_name",
@@ -55,6 +55,63 @@ export function validatePaperPlacements(rawPlacements, ocrFields, verifiedFacts)
     item.fieldId,
     item.candidates
   ]));
+  const fieldsById = new Map(ocrFields.map((field) => [field.id, field]));
+  const visualFallbackByField = new Map();
+
+  // If OCR cannot identify the label language, Gemini may still read it from
+  // the photo. Only allow that fallback for semantically unknown OCR lines,
+  // a single unambiguous stored value, and a stronger confidence threshold.
+  for (const raw of rawPlacements.slice(0, 80)) {
+    const fieldId = String(raw?.lineIndex ?? "");
+    const factKey = String(raw?.factKey || "");
+    const field = fieldsById.get(fieldId);
+    if (!field || !factKey) continue;
+
+    const existingCandidates = candidatesByField.get(fieldId) || [];
+    if (existingCandidates.some((candidate) => candidate.factKey === factKey)) continue;
+
+    const fieldText = [field.label, field.name, field.placeholder].filter(Boolean).join(" ");
+    if (semanticKind(fieldText)) continue;
+
+    const confidence = Number(raw?.confidence);
+    if (!Number.isFinite(confidence) || confidence < 0.85 || confidence > 1) continue;
+
+    const matchingFacts = verifiedFacts.filter((fact) =>
+      String(fact?.fact_key || "") === factKey && String(fact?.fact_value || "").trim()
+    );
+    const distinctValues = new Set(matchingFacts.map((fact) => String(fact.fact_value).trim()));
+    if (distinctValues.size !== 1) continue;
+
+    // Multiple different values proposed for the same unreadable OCR line are
+    // ambiguous. Reject that line rather than choosing one silently.
+    if (visualFallbackByField.has(fieldId)) {
+      if (visualFallbackByField.get(fieldId) !== factKey) {
+        visualFallbackByField.set(fieldId, null);
+        candidatesByField.set(fieldId, []);
+      }
+      continue;
+    }
+
+    const fact = matchingFacts[0];
+    candidatesByField.set(fieldId, [{
+      factId: String(fact.id),
+      factKey: fact.fact_key,
+      factLabel: fact.fact_label || null,
+      factValue: fact.fact_value,
+      retrievalScore: 0.85,
+      retrievalReasons: ["gemini-visual-label-review"],
+      sourceDocumentId: fact.source_document_id || null,
+      sourceType: fact.sourceType || "general",
+      sourceName: fact.sourceName || null,
+      updatedAt: fact.updated_at || null
+    }]);
+    visualFallbackByField.set(fieldId, factKey);
+  }
+
+  const validationFacts = ocrFields.map((field) => ({
+    fieldId: field.id,
+    candidates: candidatesByField.get(field.id) || []
+  }));
   const mappings = validateAiMappings(
     rawPlacements.map((placement) => {
       const fieldId = String(placement?.lineIndex ?? "");
@@ -68,7 +125,7 @@ export function validatePaperPlacements(rawPlacements, ocrFields, verifiedFacts)
       };
     }),
     ocrFields,
-    retrievedFacts
+    validationFacts
   );
   const approved = new Map(mappings.map((mapping) => [mapping.fieldId + "|" + mapping.factKey, mapping]));
   const placements = [];
